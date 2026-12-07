@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 
 import pytest
 
 from prism_router.backend import SpawnConfig
-from prism_router.backend_codex import CodexBackend
+from prism_router.backend_codex import PROXY_ENV_EXCLUDE_OVERRIDE, CodexBackend
 from prism_router.backend_gemini import GeminiBackend
 
 
@@ -34,7 +35,31 @@ def cfg(**overrides) -> SpawnConfig:
 
 def test_codex_minimal():
     args = CodexBackend().build_args(cfg())
-    assert args == ["codex", "exec", "--json", "-C", str(CWD), "-"]
+    if sys.platform == "win32":
+        assert args == ["codex", "exec", "--json", "-C", str(CWD), "-c", PROXY_ENV_EXCLUDE_OVERRIDE, "-"]
+    else:
+        assert args == ["codex", "exec", "--json", "-C", str(CWD), "-"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows elevated-sandbox proxy exclusion")
+def test_codex_windows_proxy_exclude_for_sandboxed_modes_only():
+    for sandbox in ("", "read-only", "workspace-write"):
+        args = CodexBackend().build_args(cfg(sandbox=sandbox, yolo=False))
+        assert "-c" in args
+        val = args[args.index("-c") + 1]
+        assert val == PROXY_ENV_EXCLUDE_OVERRIDE
+        assert '"' not in val  # safe through codex.cmd without double-quote mangling
+        assert "inherit" not in val
+        for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "WS_PROXY", "WSS_PROXY"):
+            assert var in val and var.lower() in val
+
+    # Placed before `resume` when resuming a session.
+    resumed = CodexBackend().build_args(cfg(sandbox="read-only", session_id="sid-1"))
+    assert resumed.index("-c") < resumed.index("resume")
+
+    # Omitted for unsandboxed modes so explicit full-access shell tools can still use host proxy.
+    assert "-c" not in CodexBackend().build_args(cfg(yolo=True))
+    assert "-c" not in CodexBackend().build_args(cfg(sandbox="danger-full-access"))
 
 
 def test_codex_skip_git_position_before_cd():
